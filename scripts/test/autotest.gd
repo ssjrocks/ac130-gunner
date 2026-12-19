@@ -95,6 +95,10 @@ func begin(s: String) -> void:
 		flow_mode = true
 		_alt_test(parts[1])
 		return
+	if parts[0] == "showcase":
+		flow_mode = true
+		_showcase(parts[1])
+		return
 	if parts[0] == "dodge":
 		flow_mode = true
 		_dodge_test(parts[1], parts[2], parts.size() > 3)
@@ -1182,6 +1186,203 @@ func _support_test(kind: String, map_id: String) -> void:
 				dist = maxf(dist, u.pos.distance_to(c))
 			print("[support] Black Hawk: landed after %.0f s, %d soldiers on the ground (all within %.0f m of the call), helicopter %s after %.0f s" % [landed, sq.size(), dist, h.data.get("state", ""), t - t1])
 	get_tree().quit()
+
+
+## Screenshots for the README: a real mission fought by the bot for a while
+## (simulated with rendering off), then the sensor is pointed at the action.
+func _showcase(scene: String) -> void:
+	Game.settings.loadout = "all"
+	Game.career["loadout_w"] = ["w_105", "w_40", "w_25", "w_hellfire", "w_griffin", "w_762", "w_20", "w_viper", "w_atl"]
+	Game.career["loadout_s"] = ["s_jdam", "s_cbu87", "s_a10", "s_arty", "s_hellfire", "s_illum", "s_qrf", "s_medevac", "s_smoke"]
+	var cfg: Dictionary
+	var warm := 60.0
+	match scene:
+		"day":
+			cfg = Missions.skirmish_cfg("kharim", "cas", "day", 1)
+		"night":
+			cfg = Missions.skirmish_cfg("ridge", "cas", "night", 1)
+		"outbreak":
+			cfg = Missions.campaign_cfg(40)
+			warm = 200.0
+		"convoy":
+			cfg = Missions.skirmish_cfg("ridge", "escort", "dusk", 1)
+			warm = 40.0
+		"city":
+			cfg = Missions.skirmish_cfg("lowtown", "cas", "day", 1)
+	cfg["mode"] = "skirmish"
+	DirAccess.make_dir_recursive_absolute(shots_dir)
+	Game.start_mission(cfg)
+	while _battle() == null or not _battle().built:
+		await get_tree().process_frame
+	var b = _battle()
+	var g = b.gunship
+	g.plane_dmg = 0.0
+	g.bot = true
+	g.has_laser = true
+	RenderingServer.render_loop_enabled = false
+	Engine.max_fps = 0
+	await _wait_s(warm)
+	RenderingServer.render_loop_enabled = true
+	Engine.max_fps = 30
+	g.bot = false
+	b.mission.set_process(false)
+	for u in b.units.list:
+		if u.team == 0:
+			u.hp = maxf(u.hp, 1.0e5)
+	var focus: Vector3 = b.mission.focus
+	match scene:
+		"day":
+			await _snap(b, "day_wide", focus, 1.0, 0)
+			await _snap(b, "day_8x", focus, 8.0, 0)
+			var c = _cluster(b, 1, false)
+			if c != null:
+				await _snap(b, "day_enemies_100x", c.pos, 100.0, 0, c)
+				await _snap(b, "day_thermal", c.pos, 60.0, 2, c)
+				_fire(b, "w_105", c.pos)
+				await _landed(b)
+				await _snap(b, "day_105_impact", c.pos, 40.0, 0, null, 3)
+			await _wait_s(3.0)
+			var c2 = _cluster(b, 1, false)
+			if c2 != null:
+				_call(b, "s_jdam", c2.pos)
+				await _snap(b, "day_jdam_inbound", c2.pos, 15.0, 0, null, 4)
+				await _landed(b)
+				await _snap(b, "day_jdam", c2.pos, 12.0, 0, null, 4)
+			b.hud.map_big = true
+			await _snap(b, "day_map", focus, 4.0, 0)
+			b.hud.map_big = false
+		"night":
+			await _snap(b, "night_nv_friendlies", focus, 60.0, 1)
+			var c = _cluster(b, 1, false)
+			if c != null:
+				await _snap(b, "night_bhot", c.pos, 80.0, 3, c)
+				for k in 8:
+					_fire(b, "w_40", c.pos + Vector3(randf_range(-8, 8), 0, randf_range(-8, 8)))
+					await _wait_s(0.4)
+				await _snap(b, "night_whot_40", c.pos, 25.0, 2, null, 2)
+				_fire(b, "w_105", c.pos)
+				await _landed(b)
+				await _snap(b, "night_nv_105", c.pos, 40.0, 1, null, 3)
+			_call(b, "s_illum", focus + Vector3(150, 0, 100))
+			await _wait_s(float(g.Data.SUPPORT.s_illum.tot) + 4.0)
+			await _snap(b, "night_illum", focus, 3.0, 0)
+		"outbreak":
+			await _snap(b, "outbreak_whot", focus, 8.0, 2)
+			var z = _cluster(b, 1, true)
+			if z != null:
+				await _snap(b, "outbreak_horde_nv", z.pos, 50.0, 1, z)
+				await _snap(b, "outbreak_horde_whot", z.pos, 30.0, 2, z)
+				_call(b, "s_cbu87", z.pos)
+				while b.ordnance.guided.size() > 0:
+					await get_tree().process_frame
+				await _wait_s(1.6)
+				await _snap(b, "outbreak_cbu87", z.pos, 10.0, 1, null, 1)
+			await _snap(b, "outbreak_nv_wide", focus, 3.0, 1)
+		"convoy":
+			var lead = null
+			for grp in ["vip", "convoy"]:
+				if lead == null and not b.units.members(grp).is_empty():
+					lead = b.units.members(grp)[0]
+			if lead != null:
+				await _snap(b, "convoy_wide", lead.pos, 1.5, 0)
+				await _snap(b, "convoy_6x", lead.pos, 6.0, 0, lead)
+				await _snap(b, "convoy_60x", lead.pos, 60.0, 0, lead)
+				var p: Vector3 = lead.pos + Vector3(0, 0, -250)
+				var c = _cluster(b, 1, false)
+				if c != null:
+					p = c.pos
+				g.line_ang = randf() * TAU
+				_call(b, "s_a10", p)
+				await _wait_s(float(g.Data.SUPPORT.s_a10.tot) + 1.0)
+				await _snap(b, "convoy_a10", p, 6.0, 0, null, 1)
+		"city":
+			await _snap(b, "city_wide", focus, 2.0, 0)
+			var c = _cluster(b, 1, false)
+			if c != null:
+				await _snap(b, "city_80x", c.pos, 80.0, 0, c)
+				for k in 3:
+					_fire(b, "w_105", c.pos + Vector3(randf_range(-15, 15), 0, randf_range(-15, 15)))
+					await _wait_s(1.2)
+				await _landed(b)
+				await _snap(b, "city_105", c.pos, 25.0, 0, null, 3)
+	print("[showcase] done")
+	get_tree().quit()
+
+
+## Waits until everything in flight has landed (at most 60 s).
+func _landed(b) -> void:
+	var t0 := t
+	# the gun fires a moment after the trigger: wait for the round first
+	while t - t0 < 3.0 and b.ordnance.shells.size() == 0 and b.ordnance.guided.size() == 0:
+		await get_tree().process_frame
+	while t - t0 < 60.0 and (b.ordnance.shells.size() > 0 or b.ordnance.guided.size() > 0 or b.ordnance.bomblets.size() > 0):
+		await get_tree().process_frame
+
+
+func _snap(b, name: String, aim: Vector3, mag: float, mode: int, track = null, settle := 12) -> void:
+	var g = b.gunship
+	b.set_view_mode(mode)
+	g.track_unit = track
+	g.aim_point = aim
+	g.aim_valid = true
+	g.mag_max = 150.0
+	g.mag = mag
+	g.mag_goal = mag
+	await _frames(settle)
+	await RenderingServer.frame_post_draw
+	get_viewport().get_texture().get_image().save_png(shots_dir.path_join(name + ".png"))
+	print("[showcase] saved ", name)
+
+
+## The unit with the most others of its side (or of the infected) within 40 m.
+func _cluster(b, team: int, zombies: bool):
+	var best = null
+	var best_n := 2
+	for u in b.units.list:
+		if not u.alive or u.team != team or u.veh or (u.beh == "zombie") != zombies:
+			continue
+		if not zombies and u.beh != "soldier":
+			continue
+		var n := 0
+		for v in b.units.query(u.pos, 40.0):
+			if v.alive and v.team == team and not v.veh:
+				n += 1
+		if n > best_n:
+			best_n = n
+			best = u
+	return best
+
+
+## Fires one round of weapon wid at p; returns its time of flight.
+func _fire(b, wid: String, p: Vector3) -> float:
+	var g = b.gunship
+	for i in g.weapons.size():
+		if g.weapons[i].id == wid:
+			g.wsel = i
+			g.aim_point = p
+			g.aim_valid = true
+			g.look_dir = (p - (g.global_position + Vector3(0, -3, 0))).normalized()
+			g.weapons[i].ammo = maxi(int(g.weapons[i].ammo), 5)
+			g._shoot(g.weapons[i])
+			return float(g.impact_time(p))
+	print("[showcase] no weapon ", wid)
+	return 0.0
+
+
+func _call(b, sid: String, p: Vector3) -> void:
+	var g = b.gunship
+	for i in g.supports.size():
+		if g.supports[i].id == sid:
+			if int(g.supports[i].charges) >= 0:
+				g.supports[i].charges = maxi(int(g.supports[i].charges), 1)
+			g.supports[i].ready_t = 0.0
+			g.ssel = i
+			g.aim_point = p
+			g.aim_valid = true
+			g.support_mode = true
+			g._call_support()
+			return
+	print("[showcase] no call-in ", sid)
 
 
 ## Do enemies get out of the way of a strike they can't know about? Alternates
